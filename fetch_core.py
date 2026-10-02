@@ -51,7 +51,7 @@ def bbox_dimensions_km(s: float, w: float, n: float, e: float) -> tuple[float, f
 # to take load off the free public servers (see README, data-source etiquette).
 OVERPASS: list[str] = [
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ]
 
 # Fail-fast budget. The old code allowed 6 attempts x 180s + growing backoff
@@ -60,8 +60,8 @@ OVERPASS: list[str] = [
 # if the data isn't in hand within OVERPASS_TOTAL_TIMEOUT seconds we raise
 # OverpassTimeoutError and return a clean error instead of hanging. Each attempt
 # is also capped so a single slow mirror can't eat the whole budget.
-OVERPASS_TOTAL_TIMEOUT: float = 30.0
-OVERPASS_PER_ATTEMPT_TIMEOUT: float = 12.0
+OVERPASS_TOTAL_TIMEOUT: float = 60.0
+OVERPASS_PER_ATTEMPT_TIMEOUT: float = 20.0
 
 # In-process mirror health, keyed by endpoint URL. Reset on every restart
 # (Render redeploys wipe it) — that's an acceptable simplification for a
