@@ -51,7 +51,9 @@ def bbox_dimensions_km(s: float, w: float, n: float, e: float) -> tuple[float, f
 # to take load off the free public servers (see README, data-source etiquette).
 OVERPASS: list[str] = [
     "https://overpass-api.de/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    # mail.ru now returns an instant 504 (dead, Oct 2026). kumi is slow but
+    # does answer, so it is the fallback.
+    "https://overpass.kumi.systems/api/interpreter",
 ]
 
 # Fail-fast budget. The old code allowed 6 attempts x 180s + growing backoff
@@ -60,8 +62,14 @@ OVERPASS: list[str] = [
 # if the data isn't in hand within OVERPASS_TOTAL_TIMEOUT seconds we raise
 # OverpassTimeoutError and return a clean error instead of hanging. Each attempt
 # is also capped so a single slow mirror can't eat the whole budget.
-OVERPASS_TOTAL_TIMEOUT: float = 60.0
-OVERPASS_PER_ATTEMPT_TIMEOUT: float = 20.0
+#
+# Oct 2026: overpass-api.de is queue-bound and takes ~30-35s to answer even a
+# tiny 1 km box (154 KB). A 20s per-attempt cap therefore aborted every attempt
+# just before the data arrived, and each retry restarted the query from zero.
+# One patient attempt beats several impatient ones, so the per-attempt cap now
+# sits above the queries' own server-side [timeout:90].
+OVERPASS_TOTAL_TIMEOUT: float = 150.0
+OVERPASS_PER_ATTEMPT_TIMEOUT: float = 100.0
 
 # In-process mirror health, keyed by endpoint URL. Reset on every restart
 # (Render redeploys wipe it) — that's an acceptable simplification for a
@@ -205,8 +213,9 @@ def fetch_overpass(
         remaining = total_timeout - (time.monotonic() - start)
         if remaining <= 0:
             raise OverpassTimeoutError(
-                f"Overpass did not respond within {total_timeout:.0f}s "
-                f"(last: {last or 'no response'})."
+                f"OpenStreetMap's data server (Overpass) is overloaded and did not "
+                f"respond within {total_timeout:.0f}s. Please try again in a few "
+                f"minutes (last: {last or 'no response'})."
             )
         endpoint = mirror_order[attempt % len(mirror_order)]
         attempt_start = time.monotonic()
@@ -231,8 +240,9 @@ def fetch_overpass(
         remaining = total_timeout - (time.monotonic() - start)
         if remaining <= 0:
             raise OverpassTimeoutError(
-                f"Overpass did not respond within {total_timeout:.0f}s "
-                f"(last: {last or 'no response'})."
+                f"OpenStreetMap's data server (Overpass) is overloaded and did not "
+                f"respond within {total_timeout:.0f}s. Please try again in a few "
+                f"minutes (last: {last or 'no response'})."
             )
         time.sleep(min(2 ** attempt, remaining))
 

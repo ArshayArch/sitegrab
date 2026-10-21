@@ -794,8 +794,11 @@
   // Hard client-side ceiling: if the server hasn't responded within this window
   // (cold start, Overpass/terrain hang, or an OOM kill that drops the socket),
   // abort the fetch so the UI resolves to a visible error instead of spinning.
-  // Sits above the backend's own 30s Overpass / 25s terrain ceilings.
-  const GENERATE_TIMEOUT_MS = 75000;
+  // Must sit above the backend's worst case: the combined build runs terrain plus
+  // TWO Overpass fetches of up to 150s each. At 75s the browser used to give up
+  // on a healthy but slow build, mistake it for a cold start and fire a duplicate
+  // request (the endless "Waking up the server" spinner).
+  const GENERATE_TIMEOUT_MS = 360000;
   async function fetchWithTimeout(url, opts, ms) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), ms);

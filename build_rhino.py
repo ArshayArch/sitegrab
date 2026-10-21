@@ -527,7 +527,7 @@ def house_solid_budget(n_buildings: int) -> int:
 
 # Lean query: buildings, main roads, water only.
 _QUERY_TEMPLATE = """
-[out:json][timeout:180];
+[out:json][timeout:90];
 (
   way["building"]({bbox});
   way["highway"~"motorway|trunk|primary|secondary|tertiary"]({bbox});

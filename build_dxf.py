@@ -72,7 +72,7 @@ def classify(tags: dict[str, str], is_point: bool) -> tuple[str, bool] | None:
 
 # Detailed query: ways + selected nodes across the bbox.
 _QUERY_TEMPLATE = """
-[out:json][timeout:180];
+[out:json][timeout:90];
 (
   way["building"]({bbox});
   way["highway"]({bbox});
