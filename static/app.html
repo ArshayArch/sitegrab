@@ -862,6 +862,41 @@
     return await fetchWithTimeout(url, opts, COLD_RETRY_TIMEOUT_MS);
   }
 
+  // ---- OSM data fetched from the user's own connection ----------------------
+  // Render's free tier shares outbound IPs, and Overpass throttles per IP, so the
+  // server's own fetch often gets 504s while the same query from the browser
+  // answers in ~30s. Ask the server for the exact queries, run them here, and
+  // post the results with /generate. Any failure just returns null/partial and
+  // the server fetches what's missing itself, exactly as before.
+  const OVERPASS_BROWSER_TIMEOUT_MS = 120000;
+  async function browserFetchOsm(payloadBase, fmt) {
+    let plan;
+    try {
+      const r = await fetchWithTimeout("/overpass-plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({ formats: [fmt] }, payloadBase)),
+      }, COLD_RETRY_TIMEOUT_MS);
+      if (!r.ok) return null;
+      plan = await r.json();
+    } catch (_) { return null; }
+    if (!plan || !plan.endpoint || !Array.isArray(plan.queries)) return null;
+    const out = {};
+    for (const q of plan.queries) {   // sequential: polite to Overpass
+      try {
+        const r = await fetchWithTimeout(plan.endpoint, {
+          method: "POST",
+          body: new URLSearchParams({ data: q }),
+        }, OVERPASS_BROWSER_TIMEOUT_MS);
+        if (!r.ok) continue;
+        const j = await r.json();
+        // Overpass reports overload as 200 + "runtime error" remark; skip those.
+        if (j && Array.isArray(j.elements) && !/error/i.test(j.remark || "")) out[q] = j;
+      } catch (_) { /* fall back to the server fetch for this query */ }
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
   // ---- filename from Content-Disposition ----
   function filenameFrom(resp, fallback) {
     const cd = resp.headers.get("Content-Disposition") || "";
@@ -967,10 +1002,11 @@
     for (const fmt of formats) {
       try {
         let woke = false;
+        const osm = await browserFetchOsm(payloadBase, fmt);
         const resp = await fetchResilient("/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(Object.assign({ formats: [fmt] }, payloadBase)),
+          body: JSON.stringify(Object.assign({ formats: [fmt] }, payloadBase, osm ? { osm } : {})),
         }, GENERATE_TIMEOUT_MS, () => { woke = true; showWaking(); });
         // Server is awake now — resume the rotating progress copy for the real work.
         if (woke) startLoading();

@@ -18,6 +18,7 @@ import zipfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -28,7 +29,10 @@ from starlette.background import BackgroundTask
 from build_combined import build_combined
 from build_dxf import build_dxf
 from build_rhino import build_rhino
+from build_dxf import _QUERY_TEMPLATE as DXF_QUERY
+from build_rhino import _QUERY_TEMPLATE as RHINO_QUERY
 from errors import PipelineError
+from fetch_core import OVERPASS, reset_prefetched, resolve_area, set_prefetched
 
 app = FastAPI(title="SiteGrab", description="OSM site data to Rhino / AutoCAD")
 
@@ -94,6 +98,17 @@ class GenerateRequest(BaseModel):
         description="Include real topography (terrain mesh + contours, draped "
         "buildings) in the combined file. Ignored for 'rhino'/'dxf'.",
     )
+    osm: dict[str, Any] | None = Field(
+        None,
+        description="Overpass results fetched by the browser, keyed by the exact "
+        "query text from /overpass-plan. Missing entries are fetched server-side.",
+    )
+
+
+class OverpassPlanRequest(BaseModel):
+    area: str | None = None
+    bbox: BBox | None = None
+    formats: list[str] = Field(default_factory=lambda: ["combined"])
 
 
 class AnalysisRequest(BaseModel):
@@ -350,8 +365,44 @@ def waitlist(req: WaitlistRequest, request: Request) -> dict[str, bool]:
     return {"success": True}
 
 
+@app.post("/overpass-plan")
+def overpass_plan(req: OverpassPlanRequest):
+    """Return the exact Overpass queries /generate would run, so the browser can
+    fetch them from the user's own connection (see fetch_core._PREFETCHED)."""
+    bbox = None
+    if req.bbox is not None:
+        bbox = (req.bbox.south, req.bbox.west, req.bbox.north, req.bbox.east)
+    try:
+        s, w, n, e, _ = resolve_area(req.area, bbox)
+    except ValueError as ex:
+        status = 422 if bbox else 404
+        code = "invalid_area" if bbox else "area_not_found"
+        return _error_response(status, code, str(ex), "validate")
+    b = f"{s},{w},{n},{e}"
+    formats = {f.lower() for f in req.formats}
+    queries: list[str] = []
+    if formats & {"combined", "rhino"}:
+        queries.append(RHINO_QUERY.format(bbox=b).strip())
+    if formats & {"combined", "dxf"}:
+        queries.append(DXF_QUERY.format(bbox=b).strip())
+    return {"endpoint": OVERPASS[0], "queries": queries}
+
+
 @app.post("/generate")
 def generate(req: GenerateRequest):
+    # Browser-fetched OSM data (if any) is handed to fetch_overpass via a
+    # context variable; drop the model's reference so memory frees on use.
+    prefetched = dict(req.osm) if req.osm else None
+    req.osm = None
+    token = set_prefetched(prefetched)
+    try:
+        return _generate(req)
+    finally:
+        reset_prefetched(token)
+        prefetched = None
+
+
+def _generate(req: GenerateRequest):
     formats = [f.lower() for f in req.formats]
     # Preserve a stable, sensible order (headline combined first) and de-dupe.
     wanted = [f for f in ("combined", "rhino", "dxf") if f in formats]

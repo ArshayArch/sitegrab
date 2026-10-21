@@ -11,6 +11,7 @@ to get wrong; they are correct as written here and must not be changed.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import time
@@ -194,6 +195,41 @@ def utm_epsg(lon: float, lat: float) -> int:
     return (32600 if lat >= 0 else 32700) + zone  # e.g. 32640 Dubai, 32630 most of UK
 
 
+# Browser-prefetched Overpass results for the current /generate request, keyed by
+# the exact (stripped) query text. Render's free tier shares outbound IPs with
+# many other services, and overpass-api.de throttles per IP, so from Render it
+# often answers 504 while the same query from the user's own connection returns
+# in ~30s (verified Oct 2026). The web app therefore asks /overpass-plan for the
+# query strings, fetches them in the browser, and posts the results along with
+# /generate. Entries are popped on use so ``del data`` in the builders still
+# frees the memory. Anything missing or invalid falls back to a server fetch.
+_PREFETCHED: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "sitegrab_prefetched", default=None
+)
+
+
+def set_prefetched(data: dict[str, Any] | None) -> contextvars.Token:
+    """Install browser-fetched Overpass results for the current request."""
+    return _PREFETCHED.set(data or None)
+
+
+def reset_prefetched(token: contextvars.Token) -> None:
+    _PREFETCHED.reset(token)
+
+
+def is_valid_overpass_result(data: Any) -> bool:
+    """True for a complete Overpass JSON answer.
+
+    Overpass reports an overloaded or timed-out query as HTTP 200 with a
+    ``remark`` like "runtime error: Query timed out" and truncated elements,
+    so such a result must not be trusted.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
+        return False
+    remark = str(data.get("remark") or "").lower()
+    return "error" not in remark
+
+
 def fetch_overpass(
     query: str, total_timeout: float = OVERPASS_TOTAL_TIMEOUT
 ) -> dict[str, Any]:
@@ -205,6 +241,16 @@ def fetch_overpass(
     is exhausted. Overpass frequently returns a non-JSON 'server busy' HTML page;
     that is treated as retryable rather than a hard failure.
     """
+    prefetched = _PREFETCHED.get()
+    if prefetched:
+        hit = prefetched.pop(query.strip(), None)
+        if is_valid_overpass_result(hit):
+            print(f"[overpass] using browser-fetched data "
+                  f"({len(hit['elements'])} elements)")
+            return hit
+        if hit is not None:
+            print("[overpass] browser-fetched data invalid; fetching server-side")
+
     start = time.monotonic()
     mirror_order = _order_mirrors()
     last: str | None = None
@@ -227,9 +273,13 @@ def fetch_overpass(
             with urllib.request.urlopen(req, timeout=attempt_timeout) as r:
                 txt = r.read().decode()
             if txt.strip().startswith("{"):
-                _record_mirror_result(endpoint, True, time.monotonic() - attempt_start)
-                return json.loads(txt)
-            last = "server busy"
+                data = json.loads(txt)
+                if is_valid_overpass_result(data):
+                    _record_mirror_result(endpoint, True, time.monotonic() - attempt_start)
+                    return data
+                last = f"incomplete result ({data.get('remark', 'no remark')})"
+            else:
+                last = "server busy"
             _record_mirror_result(endpoint, False)
         except Exception as ex:  # noqa: BLE001 - any network error is retryable
             last = str(ex)
