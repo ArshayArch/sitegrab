@@ -863,12 +863,82 @@
   }
 
   // ---- OSM data fetched from the user's own connection ----------------------
-  // Render's free tier shares outbound IPs, and Overpass throttles per IP, so the
-  // server's own fetch often gets 504s while the same query from the browser
-  // answers in ~30s. Ask the server for the exact queries, run them here, and
-  // post the results with /generate. Any failure just returns null/partial and
-  // the server fetches what's missing itself, exactly as before.
-  const OVERPASS_BROWSER_TIMEOUT_MS = 120000;
+  // The public Overpass servers are routinely at capacity (502/504), so map data
+  // now comes from Geofabrik's Postpass (the same OpenStreetMap data, served from
+  // PostGIS). Its terms: one request at a time, cache results, send a Referer
+  // (the browser does), and host your own or pay once traffic grows.
+  // https://postpass.geofabrik.de/
+  // Postpass results are converted to the Overpass JSON shape the builders read,
+  // so nothing on the server changes. Overpass stays as the second choice.
+  const POSTPASS_URL = "https://postpass.geofabrik.de/api/0.2/interpreter";
+  const POSTPASS_TIMEOUT_MS = 60000;
+  const OVERPASS_BROWSER_TIMEOUT_MS = 30000;
+  let postpassCache = { key: null, promise: null };   // last area only
+
+  function postpassSql([s, w, n, e]) {
+    // Must cover every tag in the query templates in build_dxf.py / build_rhino.py.
+    return "SELECT osm_type, osm_id, tags, geom FROM postpass_pointlinepolygon " +
+      `WHERE geom && ST_MakeEnvelope(${w},${s},${e},${n},4326) AND (` +
+      "(osm_type='W' AND tags ?| array['building','highway','railway','natural'," +
+      "'waterway','landuse','leisure','amenity','barrier']) OR " +
+      "(osm_type='N' AND (tags ?| array['amenity','place'] OR tags->>'natural'='tree')))";
+  }
+
+  function postpassToElements(collection) {
+    const elements = [], seenWays = new Set();
+    const point = (c) => ({ lat: c[1], lon: c[0] });
+    for (const feature of collection.features) {
+      const props = feature.properties || {}, g = feature.geometry;
+      if (!g) continue;
+      const tags = typeof props.tags === "string" ? JSON.parse(props.tags) : (props.tags || {});
+      if (props.osm_type === "N") {
+        const [lon, lat] = g.coordinates;
+        elements.push({ type: "node", id: props.osm_id, tags, lon, lat });
+        continue;
+      }
+      // Ways only, as in the Overpass queries. A way can appear in both the
+      // line and polygon tables, so keep the first copy.
+      if (props.osm_type !== "W" || seenWays.has(props.osm_id)) continue;
+      seenWays.add(props.osm_id);
+      const rings =
+        g.type === "LineString" ? [g.coordinates] :
+        g.type === "MultiLineString" ? g.coordinates :
+        g.type === "Polygon" ? [g.coordinates[0]] :
+        g.type === "MultiPolygon" ? g.coordinates.map((poly) => poly[0]) : [];
+      for (const ring of rings) {
+        elements.push({ type: "way", id: props.osm_id, tags, geometry: ring.map(point) });
+      }
+    }
+    return elements;
+  }
+
+  // The 3D massing query is a subset of the 2D linework query (same filter as
+  // _QUERY_TEMPLATE in build_rhino.py), so one Postpass request serves both.
+  function isMassingElement(el) {
+    const t = el.tags;
+    return el.type === "way" && Boolean(
+      "building" in t ||
+      /motorway|trunk|primary|secondary|tertiary/.test(t.highway || "") ||
+      t.natural === "water" ||
+      /canal|dock|riverbank/.test(t.waterway || ""));
+  }
+
+  function postpassElements(bbox) {
+    const key = bbox.join(",");
+    if (postpassCache.key === key) return postpassCache.promise;
+    const promise = (async () => {
+      const r = await fetchWithTimeout(POSTPASS_URL, {
+        method: "POST",
+        body: new URLSearchParams({ data: postpassSql(bbox) }),
+      }, POSTPASS_TIMEOUT_MS);
+      if (!r.ok) throw new Error("Postpass HTTP " + r.status);
+      return postpassToElements(await r.json());
+    })();
+    postpassCache = { key, promise };
+    promise.catch(() => { postpassCache = { key: null, promise: null }; });
+    return promise;
+  }
+
   async function browserFetchOsm(payloadBase, fmt) {
     let plan;
     try {
@@ -881,7 +951,16 @@
       plan = await r.json();
     } catch (_) { return null; }
     if (!plan || !plan.endpoint || !Array.isArray(plan.queries)) return null;
+
     const out = {};
+    try {
+      const all = await postpassElements(plan.bbox);
+      for (const q of plan.queries) {
+        out[q] = { elements: q.includes("node[") ? all : all.filter(isMassingElement) };
+      }
+      return out;
+    } catch (e) { console.warn("Postpass failed, trying Overpass:", e); }
+
     for (const q of plan.queries) {   // sequential: polite to Overpass
       try {
         const r = await fetchWithTimeout(plan.endpoint, {
@@ -1372,9 +1451,10 @@
 
     try {
       let woke = false;
+      const osm = await browserFetchOsm(base, "analysis");
       const resp = await fetchResilient("/analysis", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(Object.assign({}, payload, osm ? { osm } : {})),
       }, ANALYSIS_TIMEOUT_MS, () => {
         woke = true;
         if (anaTimer) { clearInterval(anaTimer); anaTimer = null; }

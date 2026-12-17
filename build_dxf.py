@@ -7,6 +7,7 @@ granular per-subtype layers (CATEGORY_subtype_GEOM).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import ezdxf
@@ -91,6 +92,11 @@ out geom;
 """
 
 
+def safe_layer_name(name: str) -> str:
+    """OSM values such as ``fast_food;cafe`` contain characters DXF forbids."""
+    return re.sub(r'[<>/\\":;?*|=`,\x00-\x1f]', "-", name)[:255]
+
+
 def _ensure_layer(doc: Drawing, name: str) -> None:
     """Create a layer on first use, coloured by top-level category."""
     if name in doc.layers:
@@ -131,6 +137,7 @@ def build_dxf(
             if result is None:
                 continue
             layer, _closed = result
+            layer = safe_layer_name(layer)
             _ensure_layer(doc, layer)
             x, y = transformer.transform(el["lon"], el["lat"])
             msp.add_point((x, y), dxfattribs={"layer": layer})
@@ -144,6 +151,7 @@ def build_dxf(
             if result is None:
                 continue
             layer, closed = result
+            layer = safe_layer_name(layer)
             _ensure_layer(doc, layer)
             pts = [transformer.transform(p["lon"], p["lat"]) for p in geom]
             poly = msp.add_lwpolyline(pts, dxfattribs={"layer": layer})

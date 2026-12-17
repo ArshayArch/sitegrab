@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import ezdxf
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -117,6 +118,9 @@ class AnalysisRequest(BaseModel):
     bbox: BBox | None = Field(None, description="Explicit bounding box (preferred)")
     formats: list[str] = Field(..., description="Any of the analysis's outputs")
     params: dict = Field(default_factory=dict, description="Analysis parameters")
+    osm: dict[str, Any] | None = Field(
+        None, description="Map data fetched by the browser (see GenerateRequest.osm)"
+    )
 
 
 class BriefRequest(BaseModel):
@@ -381,11 +385,11 @@ def overpass_plan(req: OverpassPlanRequest):
     b = f"{s},{w},{n},{e}"
     formats = {f.lower() for f in req.formats}
     queries: list[str] = []
-    if formats & {"combined", "rhino"}:
+    if formats & {"combined", "rhino", "analysis"}:
         queries.append(RHINO_QUERY.format(bbox=b).strip())
     if formats & {"combined", "dxf"}:
         queries.append(DXF_QUERY.format(bbox=b).strip())
-    return {"endpoint": OVERPASS[0], "queries": queries}
+    return {"endpoint": OVERPASS[0], "queries": queries, "bbox": [s, w, n, e]}
 
 
 @app.post("/generate")
@@ -449,6 +453,13 @@ def _generate(req: GenerateRequest):
         _cleanup(tmpdir)
         print(f"[generate] stage={ex.stage} error={ex.error_code}: {ex.message}")
         return _error_response(ex.http_status, ex.error_code, ex.message, ex.stage)
+    except ezdxf.DXFError as ex:
+        # DXFValueError is also a ValueError: without this clause a DXF write
+        # bug is reported to the user as "area not found".
+        _cleanup(tmpdir)
+        print(f"[generate] stage=write error=generation_failed: {ex!r}")
+        return _error_response(500, "generation_failed",
+                               f"Could not write the DXF: {ex}", "write")
     except ValueError as ex:
         # Name path: geocoding failure -> 404. Bbox path: an invalid or
         # oversized drawn box is a bad request -> 422.
@@ -528,6 +539,8 @@ def analysis_run(req: AnalysisRequest):
             status_code=422, detail="Provide either an area name or a bounding box.")
 
     tmpdir = tempfile.mkdtemp(prefix="sitegrab_analysis_")
+    token = set_prefetched(dict(req.osm) if req.osm else None)
+    req.osm = None
     try:
         result = run_analysis(
             req.analysis, req.area, bbox, req.params, req.formats, tmpdir)
@@ -541,6 +554,8 @@ def analysis_run(req: AnalysisRequest):
     except Exception as ex:  # noqa: BLE001
         _cleanup(tmpdir)
         raise HTTPException(status_code=500, detail=f"Analysis failed: {ex}")
+    finally:
+        reset_prefetched(token)
 
     produced = result.files
     if not produced:

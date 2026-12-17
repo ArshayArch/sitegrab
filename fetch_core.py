@@ -69,8 +69,12 @@ OVERPASS: list[str] = [
 # just before the data arrived, and each retry restarted the query from zero.
 # One patient attempt beats several impatient ones, so the per-attempt cap now
 # sits above the queries' own server-side [timeout:90].
-OVERPASS_TOTAL_TIMEOUT: float = 150.0
-OVERPASS_PER_ATTEMPT_TIMEOUT: float = 100.0
+#
+# Dec 2026: the web app now gets its data from Postpass in the browser (see
+# static/app.html). This server-side Overpass path is the last resort, so it
+# fails fast instead of holding the user for minutes.
+OVERPASS_TOTAL_TIMEOUT: float = 60.0
+OVERPASS_PER_ATTEMPT_TIMEOUT: float = 40.0
 
 # In-process mirror health, keyed by endpoint URL. Reset on every restart
 # (Render redeploys wipe it) — that's an acceptable simplification for a

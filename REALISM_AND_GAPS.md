@@ -1181,3 +1181,19 @@ in the dark.
 
 This is a reliability fix on a free public data source, not a product surface — no pricing
 signal to extract here. Filed for completeness, not because every version needs one.
+
+## Dec 2026: map data moved off the public Overpass servers
+
+**Failure.** Generate failed for a Dubai Marina name search: Overpass returned
+502/504 to the browser and the server gave up after 150s. Earlier timeout and
+mirror changes could not fix a server that is at capacity.
+
+**Change.** The browser fetches from Geofabrik Postpass and converts the result
+to the Overpass JSON shape; Overpass is the fallback. DXF layer names are now
+sanitised (values such as `fast_food;cafe` crashed the export).
+
+**Still open (this is not yet permanent).**
+- Postpass is one free server with no guarantee. Its terms require self-hosting
+  or paying once a project becomes popular. Settle this before charging for Pro.
+- Next: an Overture Maps fallback (static files, no query server).
+- Relations (large multipolygon buildings, water) are still omitted, as before.
